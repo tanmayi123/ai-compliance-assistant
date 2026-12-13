@@ -29,5 +29,6 @@ reportlab
 # Utilities
 python-dotenv==1.0.1
 numpy==1.26.4
+pyarrow==19.0.1  # pyarrow 20+ needs NumPy 2; keeps st.dataframe working
 pandas==2.2.3
 pyfarmhash
