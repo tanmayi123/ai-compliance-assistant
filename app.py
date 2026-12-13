@@ -273,7 +273,7 @@ except Exception as e:
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
 def get_risk_level(response_text: str) -> str:
-    llm = ChatOpenAI(model="gpt-3.5-turbo", temperature=0)
+    llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
     prompt = f"""Classify the compliance risk level of this answer as LOW, MEDIUM, or HIGH.
 Answer with only one word.
 
@@ -289,7 +289,7 @@ Response: {response_text}
 
 
 def simplify_response(response_text: str) -> str:
-    llm = ChatOpenAI(model="gpt-3.5-turbo", temperature=0)
+    llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
     prompt = f"""Rewrite this compliance answer in simple plain language for a non-expert.
 
 Original: {response_text}
@@ -526,7 +526,10 @@ with tab1:
                     ]
 
                     if eli5_mode:
-                        display_response = simplify_response(raw_response)
+                        try:
+                            display_response = simplify_response(raw_response)
+                        except Exception:
+                            display_response = format_response(raw_response)
                         st.info("🧒 ELI5 mode is on — answer simplified for clarity.")
                         response_placeholder.markdown(display_response)
                     else:
@@ -556,7 +559,10 @@ with tab1:
                     st.markdown("**🟢 Lenient interpretation:**")
                     st.markdown(debate_data["lenient"])
 
-            risk_label = get_risk_level(raw_response)
+            try:
+                risk_label = get_risk_level(raw_response)
+            except Exception:
+                risk_label = "⚪ Not rated"
             st.markdown(f"**Compliance Risk:** {risk_label}")
 
             # ── Download button ────────────────────────────────────────────
@@ -609,6 +615,9 @@ with tab1:
                 )
         except Exception as e:
             st.warning(f"⚠️ Chat history update failed: {e}")
+
+        # Redraw so the finished answer sits above the input bar
+        st.rerun()
 
 # ══════════════════════════════════════════════════════════════════════════════
 # TAB 2: LAW UPDATES DASHBOARD
