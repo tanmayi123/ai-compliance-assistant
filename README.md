@@ -158,7 +158,28 @@ PINECONE_API_KEY = "..."
 PINECONE_INDEX_NAME = "compliance-docs"
 ```
 
-### 4. Enable login (optional)
+### 4. Public demo mode (recommended for a public link)
+
+Add these to **Settings → Secrets**, then set **Settings → Sharing** to **Public**:
+
+```toml
+DEMO_MODE = "true"
+DEMO_MAX_QUESTIONS = "8"    # per visitor
+DEMO_DAILY_CAP = "150"      # across all visitors
+ADMIN_PASSWORD = "..."      # unlocks full features from the sidebar
+```
+
+In demo mode:
+- Visitors get a limited number of questions, plus one-click sample questions
+- Chat history is off (anonymous visitors would otherwise share one history)
+- PDF uploads are off (uploads would be written into the shared Pinecone index)
+- Law Updates and Compliance Intelligence data are cached for 6 hours
+
+Leave `DEMO_MODE` unset to run with all features, as when running locally.
+
+Also set a monthly budget limit on your OpenAI and Tavily accounts as a hard cost ceiling.
+
+### 5. Restrict access instead (optional)
 
 Go to **Settings → Sharing** → set to **Private** → add allowed email addresses.
 

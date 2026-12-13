@@ -21,6 +21,63 @@ from src.memory.chat_history import (
 
 load_dotenv()
 
+# ── Demo mode (public deployment) ──────────────────────────────────────────────
+# Set DEMO_MODE = "true" in Streamlit secrets to run a safe public demo:
+# per-visitor and daily question limits, no shared chat history, no PDF
+# uploads into the shared index, and cached dashboard data.
+# Local runs are unchanged unless DEMO_MODE is set.
+import os
+import hmac
+import threading
+from datetime import date
+
+DEMO_MODE = os.getenv("DEMO_MODE", "false").strip().lower() == "true"
+DEMO_MAX_QUESTIONS = int(os.getenv("DEMO_MAX_QUESTIONS", "8"))   # per visitor session
+DEMO_DAILY_CAP = int(os.getenv("DEMO_DAILY_CAP", "150"))         # across all visitors
+DEMO_MAX_CHARS = int(os.getenv("DEMO_MAX_CHARS", "800"))         # per question
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
+
+SAMPLE_QUESTIONS = [
+    "Does HIPAA apply to a fitness tracking app?",
+    "What counts as personal data under GDPR?",
+    "Is a resume-screening AI high-risk under the EU AI Act?",
+    "What rights do consumers have under the CCPA?",
+]
+
+
+@st.cache_resource
+def _daily_usage():
+    """Shared, in-process counter of demo questions answered today."""
+    return {"date": date.today(), "count": 0, "lock": threading.Lock()}
+
+
+def consume_daily_quota() -> bool:
+    """Count one question against today's cap. Returns False if the cap is reached."""
+    usage = _daily_usage()
+    with usage["lock"]:
+        if usage["date"] != date.today():
+            usage["date"] = date.today()
+            usage["count"] = 0
+        if usage["count"] >= DEMO_DAILY_CAP:
+            return False
+        usage["count"] += 1
+        return True
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def cached_law_updates():
+    return fetch_law_updates(max_results_per_topic=3)
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def cached_penalty_data():
+    return fetch_penalty_data()
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def cached_calendar_data():
+    return fetch_calendar_data()
+
 # ── Cache functions ────────────────────────────────────────────────────────────
 @st.cache_resource
 def load_retriever():
@@ -60,6 +117,15 @@ if "penalties" not in st.session_state:
 if "calendar" not in st.session_state:
     st.session_state.calendar = []
     st.session_state.calendar_structured = []
+
+if "demo_questions_used" not in st.session_state:
+    st.session_state.demo_questions_used = 0
+
+if "pending_question" not in st.session_state:
+    st.session_state.pending_question = None
+
+# Demo restrictions apply unless the admin password was entered this session
+is_demo = DEMO_MODE and not st.session_state.get("admin_unlocked", False)
 
 # ── User identity ──────────────────────────────────────────────────────────────
 user_email = "local@user.com"
@@ -126,18 +192,37 @@ with st.sidebar:
 
     st.divider()
 
-    # ── Chat History ───────────────────────────────────────────────────────────
-    st.markdown("""
+    # ── Demo mode notice + admin unlock ───────────────────────────────────────
+    if DEMO_MODE:
+        if is_demo:
+            remaining = max(DEMO_MAX_QUESTIONS - st.session_state.demo_questions_used, 0)
+            st.caption(
+                f"🔓 Public demo: {remaining} of {DEMO_MAX_QUESTIONS} questions left. "
+                "Chat history and PDF uploads are turned off in the demo."
+            )
+            if ADMIN_PASSWORD:
+                with st.expander("Admin"):
+                    pw = st.text_input("Password", type="password", key="admin_pw")
+                    if pw and hmac.compare_digest(pw, ADMIN_PASSWORD):
+                        st.session_state.admin_unlocked = True
+                        st.rerun()
+        else:
+            st.caption("🔑 Admin mode: full features unlocked.")
+        st.divider()
+
+    # ── Chat History (hidden in demo: anonymous visitors share one identity) ──
+    if not is_demo:
+        st.markdown("""
 <div style='font-size:0.68rem; color:#666360; text-transform:uppercase;
      letter-spacing:0.1em; padding: 4px 4px 8px 4px;'>Chat History</div>
 """, unsafe_allow_html=True)
 
     # Load history once per session
-    if not st.session_state.history_loaded:
+    if not is_demo and not st.session_state.history_loaded:
         st.session_state.chat_history_list = load_conversations(user_email, limit=30)
         st.session_state.history_loaded = True
 
-    if st.session_state.chat_history_list:
+    if not is_demo and st.session_state.chat_history_list:
         grouped = group_by_date(st.session_state.chat_history_list)
         for group_label, convs in grouped.items():
             with st.expander(group_label, expanded=(group_label == "Today")):
@@ -172,7 +257,7 @@ with st.sidebar:
                                 if c["id"] != conv["id"]
                             ]
                             st.rerun()
-    else:
+    elif not is_demo:
         st.caption("No past conversations yet.")
 
     st.divider()
@@ -226,10 +311,17 @@ with tab1:
     if not agent_ready:
         st.warning("⚠️ RAG not ready. Please run the ingestor first.")
 
-    if not st.session_state.messages:
+    if not st.session_state.messages and not st.session_state.pending_question:
         welcome_state()
+        st.caption("Try one of these:")
+        sample_cols = st.columns(2)
+        for i, q in enumerate(SAMPLE_QUESTIONS):
+            with sample_cols[i % 2]:
+                if st.button(q, key=f"sample_{i}", use_container_width=True):
+                    st.session_state.pending_question = q
+                    st.rerun()
 
-    for msg in st.session_state.messages:
+    for msg_idx, msg in enumerate(st.session_state.messages):
         with st.chat_message(msg["role"]):
             st.markdown(msg["content"])
             if msg["role"] == "assistant" and "risk" in msg:
@@ -246,7 +338,6 @@ with tab1:
                             seen.add(key)
                             st.markdown(f"• **{c['source']}** — {page_str}")
             if msg["role"] == "assistant" and "risk" in msg:
-                msg_idx = st.session_state.messages.index(msg)
                 user_q = ""
                 if msg_idx > 0:
                     prev = st.session_state.messages[msg_idx - 1]
@@ -273,13 +364,17 @@ with tab1:
                     st.markdown("**Lenient interpretation:**")
                     st.markdown(msg["debate"]["lenient"])
 
-    chat_input_result = st.chat_input(
-        "Ask a compliance question...",
-        accept_file="multiple",
-        file_type=["pdf"],
-    )
+    if is_demo:
+        # No uploads in the demo: uploaded PDFs would go into the shared index
+        chat_input_result = st.chat_input("Ask a compliance question...")
+    else:
+        chat_input_result = st.chat_input(
+            "Ask a compliance question...",
+            accept_file="multiple",
+            file_type=["pdf"],
+        )
 
-    if chat_input_result:
+    if chat_input_result and not is_demo:
         attached_files = chat_input_result.files if hasattr(chat_input_result, "files") else []
         for f in attached_files:
             if f.name not in st.session_state.get("uploaded_files", []):
@@ -301,13 +396,38 @@ with tab1:
     if st.session_state.get("uploaded_files"):
         st.caption("Attached: " + " · ".join(st.session_state.uploaded_files))
 
-    user_input = chat_input_result.text if chat_input_result else None
+    # Without accept_file, chat_input returns a plain string
+    if isinstance(chat_input_result, str):
+        user_input = chat_input_result
+    else:
+        user_input = chat_input_result.text if chat_input_result else None
+
+    if not user_input and st.session_state.pending_question:
+        user_input = st.session_state.pending_question
+    st.session_state.pending_question = None
+
+    # ── Demo limits ────────────────────────────────────────────────────────────
+    if user_input and is_demo:
+        if st.session_state.demo_questions_used >= DEMO_MAX_QUESTIONS:
+            st.info(
+                f"You've used all {DEMO_MAX_QUESTIONS} demo questions. Thanks for trying it! "
+                "The full source is on GitHub: https://github.com/tanmayi123/ai-compliance-assistant"
+            )
+            user_input = None
+        elif len(user_input) > DEMO_MAX_CHARS:
+            st.warning(f"Please keep demo questions under {DEMO_MAX_CHARS} characters.")
+            user_input = None
+        elif not consume_daily_quota():
+            st.info("The demo has reached its daily limit. Please come back tomorrow!")
+            user_input = None
+        else:
+            st.session_state.demo_questions_used += 1
 
     if user_input:
         st.session_state.messages.append({"role": "user", "content": user_input})
 
         # ── Save conversation immediately on first user message ────────────────
-        if not st.session_state.conversation_id:
+        if not is_demo and not st.session_state.conversation_id:
             try:
                 conv_id = save_conversation(
                     user_email=user_email,
@@ -481,7 +601,7 @@ with tab1:
 
         # ── Update conversation with full response ─────────────────────────────
         try:
-            if st.session_state.conversation_id:
+            if not is_demo and st.session_state.conversation_id:
                 update_conversation(
                     conversation_id=st.session_state.conversation_id,
                     messages=st.session_state.messages,
@@ -503,7 +623,10 @@ with tab2:
         with col1:
             if st.button("Refresh Updates", use_container_width=True):
                 with st.spinner("Searching for latest updates across all regulations..."):
-                    st.session_state.law_updates = fetch_law_updates(max_results_per_topic=3)
+                    if is_demo:
+                        st.session_state.law_updates = cached_law_updates()
+                    else:
+                        st.session_state.law_updates = fetch_law_updates(max_results_per_topic=3)
         with col2:
             if st.session_state.law_updates:
                 st.caption(f"Last fetched: {st.session_state.law_updates[0]['fetched_at']}")
@@ -549,7 +672,7 @@ with tab3:
 
         if st.button("Fetch Latest Penalties", use_container_width=True):
             with st.spinner("Fetching and analyzing recent enforcement actions..."):
-                raw, structured = fetch_penalty_data()
+                raw, structured = cached_penalty_data() if is_demo else fetch_penalty_data()
                 st.session_state.penalties = raw
                 st.session_state.penalties_structured = structured
 
@@ -628,7 +751,7 @@ with tab3:
 
         if st.button("Fetch Upcoming Deadlines", use_container_width=True):
             with st.spinner("Fetching and analyzing upcoming compliance deadlines..."):
-                raw_cal, structured_cal = fetch_calendar_data()
+                raw_cal, structured_cal = cached_calendar_data() if is_demo else fetch_calendar_data()
                 st.session_state.calendar = raw_cal
                 st.session_state.calendar_structured = structured_cal
 
