@@ -2,6 +2,8 @@
 
 A production-grade AI-powered compliance assistant built with LangChain, LangGraph, Pinecone, and Streamlit. Ask questions about HIPAA, GDPR, EU AI Act, FINRA, and CCPA — powered by RAG, multi-agent specialist routing, web search, and multi-agent debate.
 
+**🔗 Live demo:** [Try it here](https://ai-compliance-assistant-5gjs3wlcpmjr98awzia8qg.streamlit.app/) — public demo, no sign-in needed
+
 ---
 
 ## Features
